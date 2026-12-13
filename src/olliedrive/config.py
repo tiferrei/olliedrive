@@ -6,6 +6,9 @@ import tomllib
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+SPEED_RANGE = (1 / 255, 1.0)
+ACCELERATION_RANGE = (0.01, 10.0)
+
 
 @dataclass(frozen=True, slots=True)
 class Robot:
@@ -34,10 +37,12 @@ class Mapping:
     brake: str = "LEFTSHOULDER"
     arm: str = "A"
     emergency_stop: str = "B"
-    precision: str = "Y"
     sync: str = "X"
     faster: str = "DPAD_UP"
     slower: str = "DPAD_DOWN"
+    accel_up: str = "DPAD_RIGHT"
+    accel_down: str = "DPAD_LEFT"
+    tune_reverse: str = "RIGHTSHOULDER"
     quit: str = "START"
 
 
@@ -45,14 +50,14 @@ class Mapping:
 class Drive:
     max_forward_speed: float = 0.25
     max_reverse_speed: float = 0.15
-    precision_forward_speed: float = 0.10
-    precision_reverse_speed: float = 0.08
+    max_pivot_power: float = 0.08
     forward_acceleration: float = 0.5
     reverse_acceleration: float = 0.4
     deceleration: float = 1.5
     max_turn_rate: float = 120.0
     max_heading_error: float = 30.0
     high_speed_reduction: float = 0.5
+    low_speed_assist: float = 0.8
     steering_gain: float = 0.8
 
 
@@ -92,16 +97,17 @@ class Config:
             if key.endswith("exponent") and not 0.25 <= num <= 5:
                 raise ValueError(f"{key} must be in [0.25, 5]")
         limits = {
-            "forward_acceleration": (0.01, 10),
-            "reverse_acceleration": (0.01, 10),
+            "forward_acceleration": ACCELERATION_RANGE,
+            "reverse_acceleration": ACCELERATION_RANGE,
             "deceleration": (0.1, 20),
             "max_turn_rate": (1, 720),
             "max_heading_error": (1, 90),
             "high_speed_reduction": (0, 1),
+            "low_speed_assist": (0, 1),
             "steering_gain": (0, 1),
         }
         for key, num in asdict(self.drive).items():
-            lo, hi = limits.get(key, (1 / 255, 1))
+            lo, hi = limits.get(key, SPEED_RANGE)
             if not lo <= num <= hi:
                 raise ValueError(f"{key} must be in [{lo:.4g}, {hi}]")
         bindings = asdict(self.mapping)
@@ -132,12 +138,17 @@ class Config:
 
 
 def load(path: Path | None = None, **overrides: object) -> Config:
-    default = (
-        Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "ollie-rc/config.toml"
-    )
+    if path is None:
+        root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        # Preserve existing speed limits and mappings when upgrading.
+        for directory in ("olliedrive", "ollie-rc"):
+            candidate = root / directory / "config.toml"
+            if candidate.is_file():
+                path = candidate
+                break
     data = {}
-    if path is not None or default.is_file():
-        with (path or default).expanduser().open("rb") as f:
+    if path is not None:
+        with path.expanduser().open("rb") as f:
             data = tomllib.load(f)
     config = Config()
     defaults = asdict(config)

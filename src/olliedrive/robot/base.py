@@ -65,7 +65,10 @@ class Scheduler:
         raw = self.config.robot.mode == "raw"
         if raw and desired.brake and not self.last.brake:
             self.pending_brake = True
-        if self.last.speed and desired.speed * self.last.speed <= 0:
+        # Pivot power is separate from travel speed. Switching either
+        # direction or motion type requires an acknowledged stop.
+        continuing = self.last.travel * desired.travel > 0 or self.last.pivot * desired.pivot > 0
+        if self.last.active and not continuing:
             self.stopping = True
         if self.busy_since is not None:
             return
@@ -78,10 +81,13 @@ class Scheduler:
         elif raw and self.last.brake and not desired.brake:
             outgoing = Motion()
         elif self.stopping:
-            if self.last.speed:
+            if self.last.active:
                 outgoing = Motion(heading=desired.heading)
+        elif self.last.speed and desired.coast:
+            # Cut propulsion immediately, without sending a braking stop.
+            outgoing = desired
         elif (
-            desired.speed
+            desired.active
             and now >= self.next_send
             and (desired != self.last or now - self.sent_at >= keepalive)
         ):

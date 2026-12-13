@@ -18,7 +18,10 @@ from .safety import Session, State
 
 
 def parser() -> argparse.ArgumentParser:
-    cli = argparse.ArgumentParser(prog="ollie-rc", description="DualShock 4 RC driving for Ollie")
+    cli = argparse.ArgumentParser(
+        prog="olliedrive",
+        description="OllieDrive: Drive a Sphero Ollie with a DualShock 4 controller over Bluetooth.",
+    )
     sub = cli.add_subparsers(dest="action", required=True)
     for name, help_text in (
         ("controllers", "list SDL mappings and device indices"),
@@ -59,7 +62,8 @@ def parser() -> argparse.ArgumentParser:
 def diagnostics(action: str) -> int:
     if action == "doctor":
         print(f"Python {platform.python_version()} • {platform.platform()}")
-        for package in ("ollie-rc", "pygame-ce", "spherov2", "bleak", "rich"):
+        print("OllieDrive", version("olliedrive"))
+        for package in ("pygame-ce", "spherov2", "bleak", "rich"):
             print(package, version(package))
         print("SDL", ".".join(map(str, controller.pg.get_sdl_version())))
     failed = False
@@ -158,10 +162,8 @@ def run(args: argparse.Namespace, done: Event) -> int:
         controller.initialize()
         gamepad = controller.Gamepad(config, args.controller)
     session.state = State.CONNECTING
-    print(
-        "DRY RUN • no Bluetooth" if getattr(args, "dry_run", False) else "Connecting to Ollie…",
-        flush=True,
-    )
+    status = "DRY RUN • no Bluetooth" if getattr(args, "dry_run", False) else "Connecting to Ollie…"
+    print(f"OllieDrive • {status}", flush=True)
     try:
         with ExitStack() as stack:
             dashboard = None
@@ -188,7 +190,7 @@ def main() -> int:
     try:
         return run(args, done)
     except Exception as exc:
-        print(f"ollie-rc: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"olliedrive: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     finally:
         controller.pg.quit()

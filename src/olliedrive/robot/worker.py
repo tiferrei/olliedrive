@@ -32,7 +32,7 @@ def serve(pipe: Connection, robot: Any, config: Config) -> None:
             robot.send(motion)
             last_contact = monotonic()
             latency = (last_contact - start) * 1000
-            if not motion.speed:
+            if not motion.active:
                 stopped_at = last_contact
         elif start - max(last_contact, robot.telemetry.at) >= 1.0:
             robot.ping()

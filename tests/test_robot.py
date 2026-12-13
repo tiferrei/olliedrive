@@ -1,17 +1,19 @@
+from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from spherov2.controls import CommandExecuteError
 from spherov2.controls.v1 import Packet
 
-from ollie_rc.config import Config
-from ollie_rc.config import Robot as Settings
-from ollie_rc.control import Motion, Telemetry
-from ollie_rc.robot import worker
-from ollie_rc.robot.base import Scheduler, Status
-from ollie_rc.robot.simulated import Simulated
-from ollie_rc.robot.sphero import CheckedOllie, Robot, write_motion
+from olliedrive.config import Config
+from olliedrive.config import Robot as Settings
+from olliedrive.control import DriverInput, Motion, Telemetry
+from olliedrive.robot import worker
+from olliedrive.robot.base import Scheduler, Status
+from olliedrive.robot.simulated import Simulated
+from olliedrive.robot.sphero import CheckedOllie, Robot, write_motion
+from olliedrive.safety import Session
 
 
 def test_actual_v1_encoding_and_rejections():
@@ -45,25 +47,73 @@ def test_actual_v1_encoding_and_rejections():
         assert [p for p in packets if p[:2] == bytes([2, 48])] == [bytes([2, 48, 0, 0, 0, 0, 0])]
         with pytest.raises(TimeoutError, match="stale telemetry"):
             session.send(Motion(0.1))
+        with pytest.raises(TimeoutError, match="stale telemetry"):
+            session.send(Motion(heading=10, pivot=0.5))
+        # A newer yaw in the BLE worker must supersede the loop's old target.
+        # With facing 350°, right is 140° and left is 200° after wrapping.
+        session.telemetry = Telemetry(monotonic(), 10)
+        session.send(Motion(heading=20, pivot=20 / 255))
+        assert packets[-1] == bytes([2, 48, 20, 0, 140, 1, 1])
+        session.send(Motion())
+        assert packets[-1] == bytes([2, 48, 0, 1, 94, 0, 0])
+        session.telemetry = Telemetry(monotonic(), 10)
+        session.send(Motion(heading=40, pivot=-10 / 255))
+        assert packets[-1] == bytes([2, 48, 10, 0, 200, 1, 1])
         session.close()
+        assert packets[-3] == bytes([2, 48, 0, 1, 94, 0, 0])  # stop at measured facing
+        assert packets[-2][:2] == bytes([2, 17])  # disable streaming
+        assert packets[-1] == bytes([0, 34, 0, 0, 0, 0, 0])  # normal sleep
         packets.clear()
         write_motion(toy, "stabilized", Motion(60 / 255, 30))
         write_motion(toy, "stabilized", Motion(-40 / 255, 30))
         write_motion(toy, "stabilized", Motion(-40 / 255, 350))
+        write_motion(toy, "stabilized", Motion(heading=20, coast=1))
+        write_motion(toy, "stabilized", Motion(heading=350, coast=-1))
         write_motion(toy, "stabilized", Motion(0, 350))
         write_motion(toy, "raw", Motion(-1, left=-1, right=-0.5))
+        write_motion(toy, "raw", Motion(coast=1, drag=-1))
+        write_motion(toy, "raw", Motion(coast=-1, drag=1))
         write_motion(toy, "raw", Motion())
         assert packets == [
             bytes([2, 48, 60, 0, 30, 1, 0]),
-            bytes([2, 48, 40, 0, 210, 1, 1]),
-            bytes([2, 48, 40, 0, 170, 1, 1]),
+            bytes([2, 48, 40, 0, 30, 1, 1]),
+            bytes([2, 48, 40, 1, 94, 1, 1]),
+            bytes([2, 48, 0, 0, 20, 1, 0]),
+            bytes([2, 48, 0, 1, 94, 1, 1]),
             bytes([2, 48, 0, 1, 94, 0, 0]),
             bytes([2, 51, 2, 255, 2, 128]),
+            bytes([2, 51, 3, 0, 0, 0]),
+            bytes([2, 51, 0, 0, 3, 0]),
             bytes([2, 51, 0, 0, 0, 0]),
         ]
         error = Packet.Error.unsupported_command
         with pytest.raises(CommandExecuteError):
             write_motion(toy, "stabilized", Motion(0.1, 0))
+
+
+def test_centred_l2_keeps_chassis_heading_through_acceleration():
+    session = Session(Config())
+    toy = Mock()
+    session.tick(0, DriverInput(), Telemetry(0, 0))
+    session.tick(0.1, DriverInput(arm=True), Telemetry(0.1, 0))
+    speeds = []
+    for now in (0.2, 0.3, 0.4, 0.5):
+        # External rotation before backing out: yaw +10 means facing 350°.
+        motion = session.tick(now, DriverInput(reverse=1), Telemetry(now, 10))
+        write_motion(toy, "stabilized", motion)
+        speed, heading, mode, reverse = toy.roll.call_args.args
+        assert (heading, mode, reverse) == (350, 1, 1)
+        speeds.append(speed)
+    assert toy.roll.call_count == 4
+    assert 0 < speeds[0] < speeds[-1] == round(255 * session.drive.limits[1])
+    toy.drive_control.roll_start.assert_not_called()
+    coast = session.tick(0.6, DriverInput(), Telemetry(0.6, 10, (20, 0)))
+    write_motion(toy, "stabilized", coast)
+    toy.roll.assert_called_with(0, 350, 1, 1)
+    toy.drive_control.roll_stop.assert_not_called()
+    stop = session.tick(0.7, DriverInput(brake=True), Telemetry(0.7, 10))
+    write_motion(toy, "stabilized", stop)
+    toy.drive_control.roll_stop.assert_called_once_with(350)
 
 
 def test_raw_setup_stop_and_restoration():
@@ -77,10 +127,43 @@ def test_raw_setup_stop_and_restoration():
     toy.set_raw_motors.assert_called_with(1, 76, 1, 128)
     robot.send(Motion(brake=True))
     toy.set_raw_motors.assert_called_with(3, 0, 3, 0)
-    robot.close()
-    toy.set_raw_motors.assert_called_with(0, 0, 0, 0)
-    toy.set_stabilization.assert_called_with(True)
     toy.set_persistent_options.assert_not_called()
+    toy.reset_mock()
+    robot.close()
+    assert toy.method_calls == [
+        call.set_raw_motors(0, 0, 0, 0),
+        call.set_stabilization(True),
+        call.sleep(0, 0, 0),
+    ]
+
+
+def test_drive_shutdown_attempts_sleep_even_if_stream_cleanup_fails():
+    toy = Mock()
+    toy.get_power_state.side_effect = CommandExecuteError
+    toy.get_persistent_options.side_effect = CommandExecuteError
+    robot = Robot(toy, Config(), "drive")
+    robot.start()
+    toy.sensor_control.disable_all.side_effect = OSError("stream cleanup failed")
+    with pytest.raises(OSError, match="stream cleanup failed"):
+        robot.close()
+    toy.sleep.assert_called_once_with(0, 0, 0)
+
+
+def test_worker_reports_unacknowledged_sleep_on_quit(monkeypatch):
+    toy = Mock()
+    toy.get_power_state.side_effect = CommandExecuteError
+    toy.get_persistent_options.side_effect = CommandExecuteError
+    toy.sleep.side_effect = TimeoutError
+    connection = Mock()
+    connection.__enter__ = Mock(return_value=toy)
+    connection.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr("olliedrive.robot.sphero.discover", lambda _: connection)
+    monkeypatch.setattr(worker.signal, "signal", Mock())
+    pipe = Mock()
+    pipe.recv.return_value = None
+    worker.worker(pipe, Config(), None, "drive")
+    connection.__exit__.assert_called_once()
+    assert "did not acknowledge sleep" in pipe.send.call_args.args[0]
 
 
 def test_brake_pulse_survives_busy_raw_link():
@@ -117,6 +200,7 @@ def test_stream_origin_velocity_and_diagnostics():
     toy.set_stabilization.assert_not_called()
     toy.set_heading.assert_not_called()
     toy.sensor_control.disable_all.assert_called_once()
+    toy.sleep.assert_not_called()
 
 
 def test_latest_only_and_acknowledged_zero_barrier():
@@ -146,6 +230,35 @@ def test_latest_only_and_acknowledged_zero_barrier():
     assert not scheduler.stopping
     scheduler.send(1.21, Motion(-0.1, 20))
     link.submit.assert_called_with(1.21, Motion(-0.1, 20))
+
+
+def test_coast_cuts_power_immediately_without_stop_barrier_and_brake_preempts_it():
+    sim = Simulated(Config())
+    schedule = Scheduler(Config(), sim)
+    schedule.update(0)
+    schedule.send(0, Motion(0.25))
+    schedule.update(0.03)
+    coast = Motion(heading=12, coast=1)
+    schedule.send(0.03, coast)
+    assert sim.commands[-1] == coast and not schedule.stopping
+    schedule.update(0.05)
+    assert sim.heading > 0 and sim.speed > 0
+    schedule.send(0.05, Motion(brake=True))
+    assert schedule.stopping and not sim.commands[-1].active
+
+
+def test_pivot_is_not_a_stop_and_release_preempts_rate_limit():
+    sim = Simulated(Config())
+    schedule = Scheduler(Config(), sim)
+    schedule.update(0)
+    schedule.send(0, Motion(heading=150, pivot=0.08))
+    assert sim.commands[-1].pivot
+    schedule.update(0.03)
+    assert sim.heading > 0 and not schedule.stopping
+    schedule.send(0.03, Motion(heading=sim.heading))
+    assert schedule.stopping and not sim.commands[-1].active
+    schedule.update(0.06)
+    assert not schedule.stopping
 
 
 def test_cadence_keepalive_and_priority_stop():
@@ -194,7 +307,7 @@ def test_worker_stops_on_ble_failure(monkeypatch):
     connection = Mock()
     connection.__enter__ = Mock(return_value=toy)
     connection.__exit__ = Mock(return_value=False)
-    monkeypatch.setattr("ollie_rc.robot.sphero.discover", lambda _: connection)
+    monkeypatch.setattr("olliedrive.robot.sphero.discover", lambda _: connection)
     monkeypatch.setattr(worker.signal, "signal", Mock())
     monkeypatch.setattr(worker, "monotonic", lambda: 5)
     pipe = Mock()

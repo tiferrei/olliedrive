@@ -3,8 +3,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from ollie_rc.config import Config, Mapping
-from ollie_rc.controller import Gamepad, normalize, pg, sdl
+from olliedrive.config import Config, Mapping
+from olliedrive.controller import Gamepad, normalize, pg, sdl
 
 
 @pytest.mark.parametrize("axis", ["forward", "reverse"])
@@ -50,7 +50,7 @@ def test_hotplug_attachment_edges_and_poll_failures(monkeypatch):
     monkeypatch.setattr(sdl, "get_count", lambda: count)
     monkeypatch.setattr(sdl, "is_controller", lambda i: True)
     monkeypatch.setattr(sdl, "Controller", lambda _: device)
-    gp = Gamepad(Config(mapping=Mapping(precision="RIGHTSHOULDER")))
+    gp = Gamepad(Config(mapping=Mapping(sync="RIGHTSHOULDER", tune_reverse="Y")))
     assert gp.poll() is None
     count = 1
     first = gp.poll()
@@ -65,9 +65,20 @@ def test_hotplug_attachment_edges_and_poll_failures(monkeypatch):
         ]
     )
     pressed = gp.poll()
-    assert pressed and pressed.arm and pressed.brake and pressed.precision
+    assert pressed and pressed.arm and pressed.brake and pressed.sync
     still = gp.poll()
-    assert still and not still.arm and still.brake and not still.precision
+    assert still and not still.arm and still.brake and not still.sync
+    held.clear()
+    held.update([pg.CONTROLLER_BUTTON_Y, pg.CONTROLLER_BUTTON_DPAD_RIGHT])
+    increase = gp.poll()
+    assert increase and increase.tune_reverse and increase.accel_up
+    held.add(pg.CONTROLLER_BUTTON_DPAD_DOWN)
+    decrease = gp.poll()
+    assert decrease and decrease.tune_reverse and decrease.slower and not decrease.accel_up
+    held.clear()
+    held.add(pg.CONTROLLER_BUTTON_DPAD_LEFT)
+    forward = gp.poll()
+    assert forward and forward.accel_down and not forward.tune_reverse
     events.append(
         SimpleNamespace(type=pg.CONTROLLERBUTTONDOWN, instance_id=31, button=pg.CONTROLLER_BUTTON_B)
     )

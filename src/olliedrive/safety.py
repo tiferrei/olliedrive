@@ -1,9 +1,14 @@
 """Arbitration, interlocks and session state for one connected robot."""
 
+import math
 from enum import StrEnum, auto
 
 from .config import Config
 from .control import DriveControl, DriverInput, Motion, Telemetry
+
+REST_SPEED_CM_S = 5.0
+REST_SECONDS = 0.2
+UNMEASURED_COAST_SECONDS = 0.8
 
 
 class State(StrEnum):
@@ -13,6 +18,8 @@ class State(StrEnum):
     ARMED_IDLE = auto()
     DRIVING_FORWARD = auto()
     DRIVING_REVERSE = auto()
+    COASTING = auto()
+    PIVOTING = auto()
     BRAKING = auto()
     EMERGENCY_STOP = auto()
     FAULT = auto()
@@ -27,6 +34,8 @@ class Session:
         self.facing = 0.0
         self.last_tick: float | None = None
         self.interlocked = False
+        self.still_since: float | None = None
+        self.unmeasured_time = 0.0
 
     @property
     def armed(self) -> bool:
@@ -34,6 +43,8 @@ class Session:
             State.ARMED_IDLE,
             State.DRIVING_FORWARD,
             State.DRIVING_REVERSE,
+            State.COASTING,
+            State.PIVOTING,
             State.BRAKING,
         )
 
@@ -42,6 +53,38 @@ class Session:
         self.warning = reason
         self.interlocked = False
         return self.drive.stop(self.facing)
+
+    def _rolling(self, pad: DriverInput, sample: Telemetry, dt: float) -> bool:
+        """Gate pivot entry on measured rest, never just a zero throttle command."""
+        if not self.drive.coast:
+            self.still_since = None
+            self.unmeasured_time = 0.0
+        if pad.forward or pad.reverse or self.drive.pivot:
+            return False
+        robot = self.config.robot
+        if (
+            robot.mode == "stabilized"
+            and robot.velocity
+            and sample.velocity is not None
+            and all(map(math.isfinite, sample.velocity))
+        ):
+            self.unmeasured_time = 0.0
+            if math.hypot(*sample.velocity) > REST_SPEED_CM_S:
+                self.still_since = None
+                return bool(self.drive.coast or self.drive.speed or pad.steering)
+            if not self.drive.coast:
+                return False
+            if self.still_since is None:
+                self.still_since = sample.at
+            # Repeated reads of the same BLE sample cannot establish rest.
+            return sample.at - self.still_since < REST_SECONDS
+        # Raw or missing velocity: don't turn a held coasting input into a
+        # powered spin on a timer. Require a centred stick after the grace period.
+        self.still_since = None
+        if not self.drive.coast:
+            return False
+        self.unmeasured_time += dt
+        return self.unmeasured_time < UNMEASURED_COAST_SECONDS or bool(pad.steering)
 
     def tick(
         self,
@@ -52,7 +95,7 @@ class Session:
         stopping: bool = False,
         connected: bool = True,
     ) -> Motion:
-        """Button actions except brake and e-stop are rising edges."""
+        """Tuning steps are edges; brake, e-stop and R1 are levels."""
         t = self.config.timing
         dt = now - self.last_tick if self.last_tick is not None else 0.0
         self.last_tick = now
@@ -73,12 +116,14 @@ class Session:
         if self.state == State.FAULT:
             self.disarm(State.DISARMED, "inputs restored; press Cross to rearm")
         self.drive.tune(pad)
-        neutral = not (pad.forward or pad.reverse)
+        neutral = not (pad.forward or pad.reverse or pad.steering)
         if (
             pad.sync
             and neutral
             and not stopping
             and not self.drive.speed
+            and not self.drive.coast
+            and not self.drive.pivot
             and self.config.robot.mode == "stabilized"
             and not self.interlocked
             and not pad.brake
@@ -87,7 +132,7 @@ class Session:
             self.warning = f"heading synchronized at {self.facing:.1f}°"
             return self.drive.stop(self.facing)
         if not self.armed:
-            if pad.arm and neutral and not (pad.brake or pad.steering or stopping):
+            if pad.arm and neutral and not (pad.brake or stopping):
                 self.state = State.ARMED_IDLE
                 self.warning = ""
             elif pad.arm:
@@ -99,18 +144,27 @@ class Session:
         if self.interlocked:
             if pad.brake or not neutral:
                 self.state = State.BRAKING
+                if not pad.brake and not (pad.forward and pad.reverse):
+                    self.warning = "release both triggers and centre stick to resume"
                 return self.drive.stop(self.facing, brake=pad.brake)
             self.interlocked = False
             self.warning = ""
-        if stopping or neutral:
-            self.state = State.BRAKING if stopping else State.ARMED_IDLE
+        if stopping:
+            self.state = State.BRAKING
             return self.drive.stop(self.facing)
         self.warning = ""
-        command = self.drive.step(pad, dt, self.facing)
-        if command.speed > 0:
+        rolling = self._rolling(pad, telemetry, dt)
+        command = self.drive.step(pad, dt, self.facing, rolling=rolling)
+        if command.coast:
+            self.state = State.COASTING
+            if self.unmeasured_time >= UNMEASURED_COAST_SECONDS:
+                self.warning = "velocity unavailable; centre stick before pivoting"
+        elif command.pivot:
+            self.state = State.PIVOTING
+        elif command.speed > 0:
             self.state = State.DRIVING_FORWARD
         elif command.speed < 0:
             self.state = State.DRIVING_REVERSE
         else:
-            self.state = State.BRAKING
+            self.state = State.ARMED_IDLE if neutral else State.BRAKING
         return command

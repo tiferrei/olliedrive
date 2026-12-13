@@ -1,3 +1,4 @@
+# OllieDrive • ~/.config/olliedrive/config.toml
 # All fields are optional. Start low and verify the robot before raising limits.
 [robot]
 mode = "stabilized"             # or "raw" (experimental)
@@ -17,14 +18,14 @@ invert_reverse_steering = true
 [drive]
 max_forward_speed = 0.25        # fraction of full-scale speed / raw base power
 max_reverse_speed = 0.15
-precision_forward_speed = 0.10
-precision_reverse_speed = 0.08
+max_pivot_power = 0.08          # stick alone, also capped by both speed limits
 forward_acceleration = 0.5      # normalized command units per second
 reverse_acceleration = 0.4
 deceleration = 1.5
 max_turn_rate = 120.0           # degrees per second
 max_heading_error = 30.0        # degrees
 high_speed_reduction = 0.5      # fractional steering reduction at full speed
+low_speed_assist = 0.8          # 0..1, fades out by 20% speed command
 steering_gain = 0.8             # raw differential mixing gain
 
 [timing]
@@ -41,8 +42,10 @@ steering = "LEFTX"
 brake = "LEFTSHOULDER"
 arm = "A"
 emergency_stop = "B"
-precision = "Y"
 sync = "X"
 faster = "DPAD_UP"
 slower = "DPAD_DOWN"
+accel_up = "DPAD_RIGHT"
+accel_down = "DPAD_LEFT"
+tune_reverse = "RIGHTSHOULDER"
 quit = "START"

@@ -117,7 +117,8 @@ class Gamepad:
             edges = down - self.previous if self.previous is not None else set()
             self.previous = held
             buttons = {
-                key: code in (down if key in ("brake", "emergency_stop", "quit") else edges)
+                key: code
+                in (down if key in ("brake", "emergency_stop", "quit", "tune_reverse") else edges)
                 for key, code in self.buttons.items()
             }
             return DriverInput(**axes, **buttons)

@@ -37,14 +37,27 @@ def snapshot(
     if not monitor:
         p = pad or DriverInput()
         fwd, rev = session.drive.limits
+        speed = command.roll_speed if mode == "stabilized" else command.speed
+        tuning = session.drive.reverse if p.tune_reverse else session.drive.forward
         lines.extend(
             [
                 f"{controller} • {'connected' if pad else 'offline'}",
-                f"{mode} • {'ARMED' if session.armed else 'DISARMED'} • {session.state.name} • precision {'on' if session.drive.precision else 'off'}",
+                f"{mode} • {'ARMED' if session.armed else 'DISARMED'} • {session.state.name}",
                 f"R2 {p.forward:5.1%}   L2 {p.reverse:5.1%}   L1 {int(p.brake)}   steer {p.steering:+.2f}",
-                f"Request {session.drive.requested:+.3f}   command {command.speed:+.3f}   limits +{fwd:.2f} / -{rev:.2f}",
+                f"Request {session.drive.requested:+.3f}   command {speed:+.3f}   limits +{fwd:.2f} / -{rev:.2f}",
+                f"Tune {'reverse' if p.tune_reverse else 'forward'}   ↑↓ top speed {tuning.limit:.1%}   ←→ acceleration {tuning.acceleration:.2f}/s",
             ]
         )
+        if command.coast:
+            direction = "forward" if command.coast > 0 else "backward"
+            lines.append(f"Coasting {direction} • stick steers • L1 brakes")
+        elif command.pivot:
+            direction = "right" if command.pivot > 0 else "left"
+            lines.append(
+                f"Pivot {direction} • power {abs(command.pivot):.1%} • centre stick to stop"
+            )
+        else:
+            lines.append("Stick steers while rolling • pivots at rest • L1 brakes")
         if mode == "raw":
             lines.append(f"Left {command.left:+.3f}   right {command.right:+.3f}")
         else:
@@ -54,7 +67,7 @@ def snapshot(
     lines.append(f"Yaw {yaw}   velocity x,y {velocity}   loop {hz:.1f} Hz   BLE {latency_text}")
     lines.append(
         session.warning
-        or ("Ctrl-C to exit" if monitor else "Cross arm • Circle stop • Options quit")
+        or ("Ctrl-C to exit" if monitor else "Cross arm • Circle stop • Options sleep & quit")
     )
     return "\n".join(lines)
 
@@ -80,7 +93,7 @@ class Dashboard:
         ) as live:
             while not self.done.wait(0.1):
                 live.update(
-                    Panel(Text(self.text), title="Ollie RC", border_style="cyan"), refresh=True
+                    Panel(Text(self.text), title="OllieDrive", border_style="cyan"), refresh=True
                 )
 
     def close(self) -> None:
