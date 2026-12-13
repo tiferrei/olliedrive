@@ -1,0 +1,10 @@
+.venv/
+.direnv/
+.cache/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+dist/
+result
+.DS_Store

@@ -1,0 +1,48 @@
+# All fields are optional. Start low and verify the robot before raising limits.
+[robot]
+mode = "stabilized"             # or "raw" (experimental)
+yaw_sign = -1                   # +1 if measured yaw increases clockwise
+motion_timeout_ms = 500         # firmware request; effectiveness unverified
+velocity = true                 # include optional velocity in sensor stream
+
+[controller]
+steering_deadzone = 0.12        # fraction of axis travel
+forward_deadzone = 0.05
+reverse_deadzone = 0.05
+forward_exponent = 1.5          # dimensionless; 1 is linear
+reverse_exponent = 1.5
+steering_exponent = 1.5
+invert_reverse_steering = true
+
+[drive]
+max_forward_speed = 0.25        # fraction of full-scale speed / raw base power
+max_reverse_speed = 0.15
+precision_forward_speed = 0.10
+precision_reverse_speed = 0.08
+forward_acceleration = 0.5      # normalized command units per second
+reverse_acceleration = 0.4
+deceleration = 1.5
+max_turn_rate = 120.0           # degrees per second
+max_heading_error = 30.0        # degrees
+high_speed_reduction = 0.5      # fractional steering reduction at full speed
+steering_gain = 0.8             # raw differential mixing gain
+
+[timing]
+control_hz = 30                 # SDL and control ticks per second
+command_hz = 15                 # maximum ordinary motion sends per second
+watchdog_ms = 250               # host heartbeat and command response deadline
+telemetry_ms = 300              # maximum sample age
+
+# SDL controller names, without CONTROLLER_AXIS_ or CONTROLLER_BUTTON_.
+[mapping]
+forward = "TRIGGERRIGHT"
+reverse = "TRIGGERLEFT"
+steering = "LEFTX"
+brake = "LEFTSHOULDER"
+arm = "A"
+emergency_stop = "B"
+precision = "Y"
+sync = "X"
+faster = "DPAD_UP"
+slower = "DPAD_DOWN"
+quit = "START"

@@ -1,0 +1,39 @@
+[project]
+name = "ollie-rc"
+version = "0.1.0"
+description = "Robot-relative DualShock 4 driving for Sphero Ollie"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "bleak>=1.1,<4",
+    "pygame-ce>=2.5.8,<3",
+    "rich>=13,<16",
+    "spherov2==0.12.1",
+]
+
+[project.scripts]
+ollie-rc = "ollie_rc.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.12", "basedpyright>=1.31"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.basedpyright]
+include = ["src", "tests"]
+typeCheckingMode = "standard"
+pythonVersion = "3.12"
+venvPath = "."
+venv = ".venv"
